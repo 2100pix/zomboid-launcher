@@ -88,6 +88,13 @@ impl ConfigStore {
         })
     }
 
+    pub fn set_install_dir(&self, install_dir: String) -> Result<AppConfig, ConfigError> {
+        self.update(|config| {
+            config.game.install_dir = Some(install_dir);
+            Ok(())
+        })
+    }
+
     pub fn set_launch_settings(
         &self,
         hide_console: bool,
@@ -398,6 +405,56 @@ mod tests {
         assert!(saved.launch.minimize_on_launch);
         let reloaded = load_from_path(&path).expect("reload");
         assert_eq!(reloaded, saved);
+        cleanup(&dir);
+    }
+
+    #[test]
+    fn set_install_dir_preserves_memory_and_launch() {
+        let dir = test_dir("set-install-dir");
+        let path = dir.join(CONFIG_FILE_NAME);
+        let seeded = AppConfig {
+            game: super::super::models::GameConfig { install_dir: None },
+            memory: super::super::models::MemoryConfig { max_heap_mb: 8192 },
+            launch: super::super::models::LaunchConfig {
+                hide_console: false,
+                minimize_on_launch: false,
+            },
+            ..AppConfig::default()
+        };
+        persist_to(&path, &seeded).expect("seed store");
+        let store = store_at(&path);
+        let saved = store
+            .set_install_dir(r"C:\Games\ProjectZomboid".to_string())
+            .expect("save install dir");
+        assert_eq!(saved.game.install_dir.as_deref(), Some(r"C:\Games\ProjectZomboid"));
+        assert_eq!(saved.memory.max_heap_mb, 8192);
+        assert!(!saved.launch.hide_console);
+        assert!(!saved.launch.minimize_on_launch);
+        let reloaded = load_from_path(&path).expect("reload");
+        assert_eq!(reloaded, saved);
+        cleanup(&dir);
+    }
+
+    #[test]
+    fn validation_does_not_modify_configuration() {
+        let dir = test_dir("rescan-no-modify");
+        let path = dir.join(CONFIG_FILE_NAME);
+        let seeded = AppConfig {
+            game: super::super::models::GameConfig {
+                install_dir: Some(dir.to_string_lossy().into_owned()),
+            },
+            memory: super::super::models::MemoryConfig { max_heap_mb: 4096 },
+            ..AppConfig::default()
+        };
+        persist_to(&path, &seeded).expect("seed store");
+        let store = store_at(&path);
+        let before = fs::read_to_string(&path).expect("read before");
+        let config = store.get_config().expect("get");
+        let report =
+            crate::installation::validator::validate_installation(config.game.install_dir.as_deref());
+        assert_eq!(report.install_dir, seeded.game.install_dir);
+        assert_eq!(fs::read_to_string(&path).expect("read after"), before);
+        assert_eq!(store.get_config().expect("get after"), seeded);
         cleanup(&dir);
     }
 }

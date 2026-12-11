@@ -16,6 +16,18 @@
   color: var(--status-neutral-text);
 }
 
+.status-badge--success {
+  background-color: #1d2b18;
+  border-color: #3d5229;
+  color: #a9d18a;
+}
+
+.status-badge--danger {
+  background-color: #2b1d1a;
+  border-color: #5c3530;
+  color: #eda294;
+}
+
 .status-badge--warning {
   background-color: var(--status-warn-bg);
   border-color: var(--status-warn-border);

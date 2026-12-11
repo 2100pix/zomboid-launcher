@@ -6,6 +6,10 @@ import Toggle from "../components/ui/Toggle";
 import SectionHeader from "../components/common/SectionHeader";
 import SettingRow from "../components/common/SettingRow";
 import type { AppConfig } from "../types/config";
+import type {
+  InstallationDisplayStatus,
+  InstallationReport,
+} from "../types/installation";
 import "./Settings.css";
 
 export const MEMORY_PRESETS: readonly number[] = [3072, 4096, 5072, 6144, 8192];
@@ -27,7 +31,32 @@ interface SettingsProps {
     minimizeOnLaunch?: boolean;
   }) => void;
   onResetSettings: () => void;
+  installationReport: InstallationReport | null;
+  isValidatingInstallation: boolean;
+  hasValidatedInstallation: boolean;
+  installationError: string | null;
+  onBrowseInstallDir: () => void;
+  onRescanInstallation: () => void;
 }
+
+const INSTALLATION_STATUS_LABELS: Record<InstallationDisplayStatus, string> = {
+  READY: "READY",
+  WARNING: "WARNING",
+  NOT_READY: "NOT READY",
+  NOT_CONFIGURED: "NOT CONFIGURED",
+  CHECKING: "CHECKING",
+};
+
+const INSTALLATION_STATUS_TONES: Record<
+  InstallationDisplayStatus,
+  "neutral" | "warning" | "success" | "danger"
+> = {
+  READY: "success",
+  WARNING: "warning",
+  NOT_READY: "danger",
+  NOT_CONFIGURED: "neutral",
+  CHECKING: "neutral",
+};
 
 function getCustomMemoryError(value: string): string | null {
   const trimmed = value.trim();
@@ -68,11 +97,21 @@ export default function Settings({
   onSetMemory,
   onSetLaunchSettings,
   onResetSettings,
+  installationReport,
+  isValidatingInstallation,
+  hasValidatedInstallation,
+  installationError,
+  onBrowseInstallDir,
+  onRescanInstallation,
 }: SettingsProps) {
   const persistedMemoryMb = config.memory.max_heap_mb;
   const installDir = config.game.install_dir;
   const parsedCustomMb = parseCustomMemory(customDraft);
   const customError = customMode ? getCustomMemoryError(customDraft) : null;
+  const displayStatus: InstallationDisplayStatus =
+    isValidatingInstallation || !hasValidatedInstallation
+      ? "CHECKING"
+      : (installationReport?.status ?? "NOT_READY");
 
   const commitCustomMemory = () => {
     if (!customMode || isSaving || parsedCustomMb === null) {
@@ -108,22 +147,69 @@ export default function Settings({
       <Card>
         <SectionHeader
           title="Game Installation"
-          description="Where Project Zomboid is installed on this computer. Detection is not implemented yet."
+          description="Select your Project Zomboid folder and check the components required by the Java launch method."
         />
         <SettingRow
           label="Installation directory"
           description="Current installation directory."
         >
           <span className="settings-page__path">{installDir ?? "Not configured"}</span>
-          <Button disabled>Browse Folder</Button>
+          <Button
+            disabled={isSaving || isValidatingInstallation}
+            onClick={onBrowseInstallDir}
+          >
+            Browse Folder
+          </Button>
         </SettingRow>
         <SettingRow
           label="Validation status"
-          description="Whether the installation has been checked by the launcher."
+          description="Result of the last installation check."
         >
-          <StatusBadge tone="warning">Not validated</StatusBadge>
-          <Button disabled>Re-scan</Button>
+          <StatusBadge tone={INSTALLATION_STATUS_TONES[displayStatus]}>
+            {INSTALLATION_STATUS_LABELS[displayStatus]}
+          </StatusBadge>
+          <Button
+            disabled={isSaving || isValidatingInstallation || !installDir}
+            onClick={onRescanInstallation}
+          >
+            {isValidatingInstallation ? "Scanning…" : "Re-scan"}
+          </Button>
         </SettingRow>
+
+        {installationError !== null && (
+          <p className="settings-page__error-banner" role="alert">
+            {installationError}
+          </p>
+        )}
+
+        {installationReport !== null && (
+          <>
+            <ul className="installation-checker">
+              {installationReport.components.map((component) => (
+                <li
+                  key={component.relative_path}
+                  className="installation-checker__item"
+                >
+                  <div className="installation-checker__text">
+                    <span className="installation-checker__name">{component.name}</span>
+                    <span className="installation-checker__path">
+                      {component.relative_path}
+                    </span>
+                    <span className="installation-checker__message">
+                      {component.message}
+                    </span>
+                  </div>
+                  <StatusBadge tone={component.found ? "success" : "danger"}>
+                    {component.found ? "Found" : "Missing"}
+                  </StatusBadge>
+                </li>
+              ))}
+            </ul>
+            <p className="settings-page__installation-message">
+              {installationReport.message}
+            </p>
+          </>
+        )}
       </Card>
 
       <Card>

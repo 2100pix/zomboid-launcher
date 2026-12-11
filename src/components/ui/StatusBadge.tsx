@@ -1,7 +1,7 @@
 import type { ReactNode } from "react";
 import "./StatusBadge.css";
 
-type StatusTone = "neutral" | "warning";
+type StatusTone = "neutral" | "warning" | "success" | "danger";
 
 interface StatusBadgeProps {
   tone?: StatusTone;

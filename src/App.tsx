@@ -1,11 +1,13 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
+import { open } from "@tauri-apps/plugin-dialog";
 import AppLayout from "./components/layout/AppLayout";
 import type { Page } from "./components/layout/Sidebar";
 import Button from "./components/ui/Button";
 import Home from "./pages/Home";
 import Settings, { MEMORY_PRESETS } from "./pages/Settings";
 import type { AppConfig } from "./types/config";
+import type { InstallationReport } from "./types/installation";
 
 type ConfigStatus = "loading" | "ready" | "error";
 
@@ -32,15 +34,56 @@ function App() {
   // Home/Settings navigation. Invalid drafts never touch the saved config.
   const [customDraft, setCustomDraft] = useState("");
   const [customMode, setCustomMode] = useState(false);
+  // Installation validation state. The report only ever comes from the Rust
+  // backend's real filesystem checks — the frontend never fabricates one.
+  const [installationReport, setInstallationReport] =
+    useState<InstallationReport | null>(null);
+  const [isValidatingInstallation, setIsValidatingInstallation] = useState(true);
+  const [hasValidatedInstallation, setHasValidatedInstallation] = useState(false);
+  const [installationError, setInstallationError] = useState<string | null>(null);
 
   const configRef = useRef<AppConfig | null>(null);
   const updateQueueRef = useRef<Promise<void>>(Promise.resolve());
   const pendingUpdatesRef = useRef(0);
+  // Monotonic sequence guarding installation operations: only the newest
+  // browse/validate/rescan cycle may apply its result to React state.
+  const installationSeqRef = useRef(0);
 
   const applyConfig = useCallback((next: AppConfig) => {
     configRef.current = next;
     setConfig(next);
   }, []);
+
+  const runInstallationValidation = useCallback(
+    async (kind: "validate" | "rescan") => {
+      const seq = ++installationSeqRef.current;
+      setIsValidatingInstallation(true);
+      try {
+        const report = await invoke<InstallationReport>(
+          kind === "rescan"
+            ? "rescan_game_installation"
+            : "validate_game_installation",
+        );
+        if (seq !== installationSeqRef.current) {
+          return;
+        }
+        setInstallationReport(report);
+        setHasValidatedInstallation(true);
+        setInstallationError(null);
+      } catch (error) {
+        if (seq !== installationSeqRef.current) {
+          return;
+        }
+        setHasValidatedInstallation(true);
+        setInstallationError(formatError(error));
+      } finally {
+        if (seq === installationSeqRef.current) {
+          setIsValidatingInstallation(false);
+        }
+      }
+    },
+    [],
+  );
 
   const loadConfig = useCallback(async () => {
     setConfigStatus("loading");
@@ -49,11 +92,14 @@ function App() {
       const result = await invoke<AppConfig>("get_app_config");
       applyConfig(result);
       setConfigStatus("ready");
+      // Re-check any previously selected installation on every launch.
+      void runInstallationValidation("validate");
     } catch (error) {
       setConfigStatus("error");
       setConfigError(formatError(error));
+      setIsValidatingInstallation(false);
     }
-  }, [applyConfig]);
+  }, [applyConfig, runInstallationValidation]);
 
   useEffect(() => {
     void loadConfig();
@@ -138,6 +184,57 @@ function App() {
     void runConfigUpdate(() => invoke<AppConfig>("reset_app_settings"));
   }, [runConfigUpdate]);
 
+  const handleBrowseInstallDir = useCallback(async () => {
+    let selected: string | string[] | null;
+    try {
+      selected = await open({ directory: true, multiple: false });
+    } catch (error) {
+      setInstallationError(formatError(error));
+      return;
+    }
+    // User cancelled the native picker: nothing changes.
+    const selectedPath = Array.isArray(selected) ? selected[0] : selected;
+    if (!selectedPath) {
+      return;
+    }
+
+    const seq = ++installationSeqRef.current;
+    setIsValidatingInstallation(true);
+    setInstallationError(null);
+    try {
+      const updatedConfig = await invoke<AppConfig>("set_game_install_dir", {
+        installDir: selectedPath,
+      });
+      if (seq !== installationSeqRef.current) {
+        return;
+      }
+      // React state only changes after Rust confirms persistence.
+      applyConfig(updatedConfig);
+      const report = await invoke<InstallationReport>(
+        "validate_game_installation",
+      );
+      if (seq !== installationSeqRef.current) {
+        return;
+      }
+      setInstallationReport(report);
+      setHasValidatedInstallation(true);
+    } catch (error) {
+      if (seq !== installationSeqRef.current) {
+        return;
+      }
+      setHasValidatedInstallation(true);
+      setInstallationError(formatError(error));
+    } finally {
+      if (seq === installationSeqRef.current) {
+        setIsValidatingInstallation(false);
+      }
+    }
+  }, [applyConfig]);
+
+  const handleRescanInstallation = useCallback(() => {
+    void runInstallationValidation("rescan");
+  }, [runInstallationValidation]);
+
   const handleCustomDraftChange = useCallback((value: string) => {
     setCustomMode(true);
     setCustomDraft(value);
@@ -193,6 +290,12 @@ function App() {
               onSetMemory={handleSetMemory}
               onSetLaunchSettings={handleSetLaunchSettings}
               onResetSettings={handleResetSettings}
+              installationReport={installationReport}
+              isValidatingInstallation={isValidatingInstallation}
+              hasValidatedInstallation={hasValidatedInstallation}
+              installationError={installationError}
+              onBrowseInstallDir={handleBrowseInstallDir}
+              onRescanInstallation={handleRescanInstallation}
             />
           )}
         </>
