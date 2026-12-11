@@ -67,6 +67,13 @@
   outline-offset: 2px;
 }
 
+.settings-page__preset:disabled {
+  background-color: var(--disabled-bg);
+  border-color: var(--disabled-border);
+  color: var(--disabled-text);
+  cursor: not-allowed;
+}
+
 .settings-page__preset--active {
   background-color: #2c3a20;
   border-color: var(--accent);
@@ -149,4 +156,14 @@
   font-size: 13.5px;
   line-height: 1.55;
   color: var(--text-secondary);
+}
+
+.settings-page__error-banner {
+  background-color: #2b1d1a;
+  border: 1px solid #5c3530;
+  border-radius: var(--radius-md);
+  color: #eda294;
+  font-size: 13px;
+  line-height: 1.5;
+  padding: var(--space-md) var(--space-lg);
 }

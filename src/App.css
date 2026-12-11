@@ -20,3 +20,36 @@ body {
   text-rendering: optimizeLegibility;
   overflow: hidden;
 }
+
+.config-state {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: var(--space-md);
+  height: 100%;
+  max-width: 560px;
+  margin: 0 auto;
+  text-align: center;
+}
+
+.config-state__title {
+  margin: 0;
+  font-size: 20px;
+  font-weight: 600;
+  color: var(--text-primary);
+}
+
+.config-state__message {
+  margin: 0;
+  font-size: 14px;
+  line-height: 1.55;
+  color: var(--text-muted);
+}
+
+.config-state__error {
+  margin: 0;
+  font-size: 13.5px;
+  line-height: 1.55;
+  color: var(--error-text);
+}

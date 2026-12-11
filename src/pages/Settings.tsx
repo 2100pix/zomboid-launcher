@@ -1,34 +1,32 @@
+import type { FormEvent } from "react";
 import Button from "../components/ui/Button";
 import Card from "../components/ui/Card";
 import StatusBadge from "../components/ui/StatusBadge";
 import Toggle from "../components/ui/Toggle";
 import SectionHeader from "../components/common/SectionHeader";
 import SettingRow from "../components/common/SettingRow";
+import type { AppConfig } from "../types/config";
 import "./Settings.css";
-
-export const DEFAULT_MEMORY_MB = 5072;
 
 export const MEMORY_PRESETS: readonly number[] = [3072, 4096, 5072, 6144, 8192];
 
-export type MemorySelection = number | "custom";
-
-export interface LauncherSettingsState {
-  memory: MemorySelection;
-  customMemory: string;
-  hideConsole: boolean;
-  minimizeOnLaunch: boolean;
-}
-
-export const DEFAULT_SETTINGS: LauncherSettingsState = {
-  memory: DEFAULT_MEMORY_MB,
-  customMemory: "",
-  hideConsole: false,
-  minimizeOnLaunch: false,
-};
+// Matches the Rust `u32` used for max_heap_mb.
+const MAX_MEMORY_MB = 4294967295;
 
 interface SettingsProps {
-  settings: LauncherSettingsState;
-  onChange: (patch: Partial<LauncherSettingsState>) => void;
+  config: AppConfig;
+  isSaving: boolean;
+  operationError: string | null;
+  customDraft: string;
+  customMode: boolean;
+  onCustomDraftChange: (value: string) => void;
+  onCustomModeSelect: () => void;
+  onSetMemory: (memoryMb: number) => void;
+  onSetLaunchSettings: (patch: {
+    hideConsole?: boolean;
+    minimizeOnLaunch?: boolean;
+  }) => void;
+  onResetSettings: () => void;
 }
 
 function getCustomMemoryError(value: string): string | null {
@@ -46,15 +44,48 @@ function getCustomMemoryError(value: string): string | null {
   if (!Number.isSafeInteger(parsed)) {
     return "Enter a smaller memory value.";
   }
+  if (parsed > MAX_MEMORY_MB) {
+    return `Enter a memory value no greater than ${MAX_MEMORY_MB} MB.`;
+  }
   return null;
 }
 
-export default function Settings({ settings, onChange }: SettingsProps) {
-  const isCustom = settings.memory === "custom";
-  const customError = isCustom ? getCustomMemoryError(settings.customMemory) : null;
+function parseCustomMemory(value: string): number | null {
+  if (getCustomMemoryError(value) !== null) {
+    return null;
+  }
+  return Number(value.trim());
+}
 
-  const restoreDefaults = () => {
-    onChange({ ...DEFAULT_SETTINGS });
+export default function Settings({
+  config,
+  isSaving,
+  operationError,
+  customDraft,
+  customMode,
+  onCustomDraftChange,
+  onCustomModeSelect,
+  onSetMemory,
+  onSetLaunchSettings,
+  onResetSettings,
+}: SettingsProps) {
+  const persistedMemoryMb = config.memory.max_heap_mb;
+  const installDir = config.game.install_dir;
+  const parsedCustomMb = parseCustomMemory(customDraft);
+  const customError = customMode ? getCustomMemoryError(customDraft) : null;
+
+  const commitCustomMemory = () => {
+    if (!customMode || isSaving || parsedCustomMb === null) {
+      return;
+    }
+    if (parsedCustomMb !== persistedMemoryMb) {
+      onSetMemory(parsedCustomMb);
+    }
+  };
+
+  const handleCustomSubmit = (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    commitCustomMemory();
   };
 
   return (
@@ -62,10 +93,17 @@ export default function Settings({ settings, onChange }: SettingsProps) {
       <header className="settings-page__header">
         <h1 className="settings-page__title">Settings</h1>
         <p className="settings-page__subtitle">
-          Launcher configuration. Changes apply locally for this session only and are not saved
-          yet.
+          Launcher configuration. Changes are saved automatically and restored on
+          the next launch.{isSaving ? " Saving…" : ""}
         </p>
       </header>
+
+      {operationError !== null && (
+        <div className="settings-page__error-banner" role="alert">
+          Failed to save settings: {operationError} Your previous saved
+          configuration is unchanged.
+        </div>
+      )}
 
       <Card>
         <SectionHeader
@@ -76,7 +114,7 @@ export default function Settings({ settings, onChange }: SettingsProps) {
           label="Installation directory"
           description="Current installation directory."
         >
-          <span className="settings-page__path">Not configured</span>
+          <span className="settings-page__path">{installDir ?? "Not configured"}</span>
           <Button disabled>Browse Folder</Button>
         </SettingRow>
         <SettingRow
@@ -95,14 +133,19 @@ export default function Settings({ settings, onChange }: SettingsProps) {
         />
         <div className="settings-page__presets" role="group" aria-label="Memory presets">
           {MEMORY_PRESETS.map((preset) => {
-            const isActive = settings.memory === preset;
+            const isActive = !customMode && persistedMemoryMb === preset;
             return (
               <button
                 key={preset}
                 type="button"
                 className={`settings-page__preset${isActive ? " settings-page__preset--active" : ""}`}
                 aria-pressed={isActive}
-                onClick={() => onChange({ memory: preset })}
+                disabled={isSaving}
+                onClick={() => {
+                  if (preset !== persistedMemoryMb) {
+                    onSetMemory(preset);
+                  }
+                }}
               >
                 {preset} MB
               </button>
@@ -110,39 +153,56 @@ export default function Settings({ settings, onChange }: SettingsProps) {
           })}
           <button
             type="button"
-            className={`settings-page__preset${isCustom ? " settings-page__preset--active" : ""}`}
-            aria-pressed={isCustom}
-            onClick={() => onChange({ memory: "custom" })}
+            className={`settings-page__preset${customMode ? " settings-page__preset--active" : ""}`}
+            aria-pressed={customMode}
+            disabled={isSaving}
+            onClick={onCustomModeSelect}
           >
             Custom
           </button>
         </div>
 
-        <div className="settings-page__custom">
-          <label className="settings-page__custom-label" htmlFor="custom-memory-input">
-            Custom memory (MB)
-          </label>
-          <input
-            id="custom-memory-input"
-            className="settings-page__custom-input"
-            type="text"
-            inputMode="numeric"
-            autoComplete="off"
-            placeholder="e.g. 5072"
-            value={settings.customMemory}
-            disabled={!isCustom}
-            aria-invalid={customError !== null}
-            aria-describedby={customError ? "custom-memory-error" : "custom-memory-hint"}
-            onChange={(event) => onChange({ customMemory: event.currentTarget.value })}
-          />
-        </div>
+        <form onSubmit={handleCustomSubmit}>
+          <div className="settings-page__custom">
+            <label className="settings-page__custom-label" htmlFor="custom-memory-input">
+              Custom memory (MB)
+            </label>
+            <input
+              id="custom-memory-input"
+              className="settings-page__custom-input"
+              type="text"
+              inputMode="numeric"
+              autoComplete="off"
+              placeholder={String(persistedMemoryMb)}
+              value={customDraft}
+              disabled={!customMode || isSaving}
+              aria-invalid={customError !== null}
+              aria-describedby={customError ? "custom-memory-error" : "custom-memory-hint"}
+              onChange={(event) => onCustomDraftChange(event.currentTarget.value)}
+              onBlur={commitCustomMemory}
+            />
+            <Button
+              type="submit"
+              disabled={
+                isSaving ||
+                !customMode ||
+                parsedCustomMb === null ||
+                parsedCustomMb === persistedMemoryMb
+              }
+            >
+              Apply
+            </Button>
+          </div>
+        </form>
         {customError ? (
           <p className="settings-page__field-error" id="custom-memory-error" role="alert">
-            {customError}
+            {customError} This draft is not saved; the saved value stays at{" "}
+            {persistedMemoryMb} MB.
           </p>
         ) : (
           <p className="settings-page__hint" id="custom-memory-hint">
             Sets the maximum Java heap allocation (-Xmx), not total game RAM usage.
+            Press Enter, leave the field, or choose Apply to save a valid value.
           </p>
         )}
       </Card>
@@ -157,9 +217,12 @@ export default function Settings({ settings, onChange }: SettingsProps) {
           description="Hide the game console window while playing."
         >
           <Toggle
-            checked={settings.hideConsole}
+            checked={config.launch.hide_console}
+            disabled={isSaving}
             ariaLabel="Hide console window"
-            onChange={(checked) => onChange({ hideConsole: checked })}
+            onChange={(checked) =>
+              onSetLaunchSettings({ hideConsole: checked })
+            }
           />
         </SettingRow>
         <SettingRow
@@ -167,9 +230,12 @@ export default function Settings({ settings, onChange }: SettingsProps) {
           description="Minimize this launcher window when the game starts."
         >
           <Toggle
-            checked={settings.minimizeOnLaunch}
+            checked={config.launch.minimize_on_launch}
+            disabled={isSaving}
             ariaLabel="Minimize launcher when game starts"
-            onChange={(checked) => onChange({ minimizeOnLaunch: checked })}
+            onChange={(checked) =>
+              onSetLaunchSettings({ minimizeOnLaunch: checked })
+            }
           />
         </SettingRow>
       </Card>
@@ -200,9 +266,11 @@ export default function Settings({ settings, onChange }: SettingsProps) {
         </SettingRow>
         <SettingRow
           label="Restore default settings"
-          description="Reset memory and launch settings to their defaults for this session."
+          description="Reset memory and launch settings to their defaults and save them."
         >
-          <Button onClick={restoreDefaults}>Restore Default Settings</Button>
+          <Button disabled={isSaving} onClick={onResetSettings}>
+            Restore Default Settings
+          </Button>
         </SettingRow>
       </Card>
 
@@ -235,8 +303,9 @@ export default function Settings({ settings, onChange }: SettingsProps) {
           <span className="settings-page__value">0.1.0</span>
         </SettingRow>
         <p className="settings-page__about-text">
-          A desktop launcher for Project Zomboid. This is a UI foundation only — game launching
-          is not implemented yet.
+          A desktop launcher for Project Zomboid. Configuration is stored locally
+          on this computer and restored on the next launch. Game launching is not
+          implemented yet.
         </p>
       </Card>
     </div>
