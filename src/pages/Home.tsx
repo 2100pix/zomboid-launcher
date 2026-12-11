@@ -1,15 +1,53 @@
 import CommandLog, { type LogEntry } from "../components/common/CommandLog";
 import Button from "../components/ui/Button";
+import type { ProcessInfo } from "../types/process";
 import "./Home.css";
 
-// Frontend placeholder output only — no backend is connected yet.
-const PLACEHOLDER_ENTRIES: readonly LogEntry[] = [
-  { level: "SYSTEM", message: "Launcher initialized." },
-  { level: "SYSTEM", message: "Waiting for game configuration..." },
-  { level: "INFO", message: "Game launch module is not connected." },
-];
+interface HomeProps {
+  entries: readonly LogEntry[];
+  processStatus: ProcessInfo;
+  canLaunch: boolean;
+  launchHint: string;
+  launchError: string | null;
+  onLaunch: () => void;
+}
 
-export default function Home() {
+function statusLabel(status: ProcessInfo): string {
+  switch (status.status) {
+    case "STARTING":
+      return "Starting…";
+    case "RUNNING":
+      return status.pid !== null ? `Running · PID ${status.pid}` : "Running";
+    case "EXITED":
+      return status.exit_code !== null
+        ? `Exited · code ${status.exit_code}`
+        : "Exited";
+    case "FAILED":
+      return "Failed";
+    default:
+      return "Idle";
+  }
+}
+
+function buttonLabel(status: ProcessInfo): string {
+  switch (status.status) {
+    case "STARTING":
+      return "STARTING...";
+    case "RUNNING":
+      return "GAME RUNNING";
+    default:
+      return "LAUNCH GAME";
+  }
+}
+
+export default function Home({
+  entries,
+  processStatus,
+  canLaunch,
+  launchHint,
+  launchError,
+  onLaunch,
+}: HomeProps) {
   return (
     <div className="home-page">
       <header className="home-page__header">
@@ -17,15 +55,23 @@ export default function Home() {
         <span className="home-page__version">v0.1.0</span>
       </header>
 
-      <CommandLog entries={PLACEHOLDER_ENTRIES} />
+      <CommandLog entries={entries} statusLabel={statusLabel(processStatus)} />
 
       <div className="home-page__actions">
-        <Button variant="primary" className="home-page__launch" disabled>
-          LAUNCH GAME
+        {launchError !== null && (
+          <p className="home-page__error" role="alert">
+            {launchError}
+          </p>
+        )}
+        <Button
+          variant="primary"
+          className="home-page__launch"
+          disabled={!canLaunch}
+          onClick={onLaunch}
+        >
+          {buttonLabel(processStatus)}
         </Button>
-        <p className="home-page__note">
-          Game launching will be available in a future implementation phase.
-        </p>
+        <p className="home-page__note">{launchHint}</p>
       </div>
     </div>
   );

@@ -81,6 +81,14 @@
   color: var(--log-error);
 }
 
+.command-log__level--stdout {
+  color: var(--log-stdout);
+}
+
+.command-log__level--stderr {
+  color: var(--log-stderr);
+}
+
 .command-log__message {
   color: var(--log-text);
 }

@@ -30,6 +30,8 @@
   --log-info: #9ed18a;
   --log-warn: #e3ba63;
   --log-error: #e08a79;
+  --log-stdout: #a9cfa0;
+  --log-stderr: #e8a37c;
   --log-text: #c6cad2;
 
   /* Status */

@@ -1,14 +1,17 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { open } from "@tauri-apps/plugin-dialog";
+import { listen } from "@tauri-apps/api/event";
 import AppLayout from "./components/layout/AppLayout";
 import type { Page } from "./components/layout/Sidebar";
 import Button from "./components/ui/Button";
+import type { LogEntry } from "./components/common/CommandLog";
 import Home from "./pages/Home";
 import Settings, { MEMORY_PRESETS } from "./pages/Settings";
 import type { AppConfig } from "./types/config";
 import type { InstallationReport } from "./types/installation";
 import type { LaunchScriptInfo } from "./types/launch";
+import type { GameLogPayload, ProcessInfo } from "./types/process";
 
 type ConfigStatus = "loading" | "ready" | "error";
 
@@ -21,6 +24,17 @@ function formatError(error: unknown): string {
   }
   return String(error);
 }
+
+const INITIAL_PROCESS_STATUS: ProcessInfo = {
+  session_id: 0,
+  status: "IDLE",
+  pid: null,
+  exit_code: null,
+  message: "No game process has been launched this session.",
+};
+
+// Bound retained log entries so a long session cannot grow memory without limit.
+const MAX_LOG_ENTRIES = 2000;
 
 function App() {
   const [page, setPage] = useState<Page>("home");
@@ -47,6 +61,13 @@ function App() {
   const [launchScript, setLaunchScript] = useState<LaunchScriptInfo | null>(null);
   const [launchScriptError, setLaunchScriptError] = useState<string | null>(null);
   const [isGeneratingLaunchScript, setIsGeneratingLaunchScript] = useState(false);
+  // Game process + log state, fed exclusively by Rust events/commands.
+  const [processStatus, setProcessStatus] = useState<ProcessInfo>(
+    INITIAL_PROCESS_STATUS,
+  );
+  const [logEntries, setLogEntries] = useState<LogEntry[]>([]);
+  const [launchError, setLaunchError] = useState<string | null>(null);
+  const [currentLogPath, setCurrentLogPath] = useState<string | null>(null);
 
   const configRef = useRef<AppConfig | null>(null);
   const updateQueueRef = useRef<Promise<void>>(Promise.resolve());
@@ -58,10 +79,39 @@ function App() {
   // Monotonic sequence for generation attempts: only the newest attempt may
   // replace the displayed launch-script state.
   const launchSeqRef = useRef(0);
+  const processStatusRef = useRef<ProcessInfo>(INITIAL_PROCESS_STATUS);
 
   const applyConfig = useCallback((next: AppConfig) => {
     configRef.current = next;
     setConfig(next);
+  }, []);
+
+  // Ignore stale status events from older sessions; session ids are
+  // monotonic within a launcher session.
+  const applyProcessStatus = useCallback((info: ProcessInfo) => {
+    if (info.session_id < processStatusRef.current.session_id) {
+      return;
+    }
+    processStatusRef.current = info;
+    setProcessStatus(info);
+  }, []);
+
+  const refreshProcessStatus = useCallback(async () => {
+    try {
+      const info = await invoke<ProcessInfo>("get_game_process_status");
+      applyProcessStatus(info);
+    } catch {
+      // Status events will keep the UI updated for future sessions.
+    }
+  }, [applyProcessStatus]);
+
+  const refreshLogPath = useCallback(async () => {
+    try {
+      const path = await invoke<string | null>("get_game_log_path");
+      setCurrentLogPath(path);
+    } catch {
+      // Diagnostics simply shows that no log is available yet.
+    }
   }, []);
 
   const applyInstallationReport = useCallback((report: InstallationReport) => {
@@ -138,6 +188,8 @@ function App() {
       const result = await invoke<AppConfig>("get_app_config");
       applyConfig(result);
       setConfigStatus("ready");
+      void refreshProcessStatus();
+      void refreshLogPath();
       // Re-check any previously selected installation on every launch.
       void runInstallationValidation("validate");
     } catch (error) {
@@ -145,11 +197,59 @@ function App() {
       setConfigError(formatError(error));
       setIsValidatingInstallation(false);
     }
-  }, [applyConfig, runInstallationValidation]);
+  }, [applyConfig, runInstallationValidation, refreshProcessStatus, refreshLogPath]);
 
   useEffect(() => {
     void loadConfig();
   }, [loadConfig]);
+
+  // App-level listeners: active regardless of the current page, cleaned up
+  // on unmount.
+  useEffect(() => {
+    let cancelled = false;
+    const unlisteners: Array<() => void> = [];
+
+    const setup = async () => {
+      try {
+        const unlistenLog = await listen<GameLogPayload>("game-log", (event) => {
+          const entry: LogEntry = {
+            level: event.payload.stream,
+            message: event.payload.message,
+          };
+          setLogEntries((previous) => {
+            const next = [...previous, entry];
+            return next.length > MAX_LOG_ENTRIES
+              ? next.slice(next.length - MAX_LOG_ENTRIES)
+              : next;
+          });
+        });
+        const unlistenStatus = await listen<ProcessInfo>(
+          "game-process-status",
+          (event) => {
+            applyProcessStatus(event.payload);
+          },
+        );
+        if (cancelled) {
+          unlistenLog();
+          unlistenStatus();
+          return;
+        }
+        unlisteners.push(unlistenLog, unlistenStatus);
+      } catch (error) {
+        if (!cancelled) {
+          setLaunchError(
+            `Failed to subscribe to game output events: ${formatError(error)}`,
+          );
+        }
+      }
+    };
+    void setup();
+
+    return () => {
+      cancelled = true;
+      unlisteners.forEach((unlisten) => unlisten());
+    };
+  }, [applyProcessStatus]);
 
   // Keep the custom-memory draft in sync with the persisted value whenever
   // the backend-confirmed memory changes (load, preset, restore, and
@@ -296,6 +396,19 @@ function App() {
     void runInstallationValidation("rescan");
   }, [runInstallationValidation]);
 
+  const handleLaunchGame = useCallback(async () => {
+    setLaunchError(null);
+    try {
+      const status = await invoke<ProcessInfo>("launch_game");
+      applyProcessStatus(status);
+      void refreshLogPath();
+    } catch (error) {
+      setLaunchError(formatError(error));
+      void refreshProcessStatus();
+      void refreshLogPath();
+    }
+  }, [applyProcessStatus, refreshLogPath, refreshProcessStatus]);
+
   const handleCustomDraftChange = useCallback((value: string) => {
     setCustomMode(true);
     setCustomDraft(value);
@@ -310,6 +423,31 @@ function App() {
         : String(persisted);
     });
   }, []);
+
+  const processBusy =
+    processStatus.status === "STARTING" || processStatus.status === "RUNNING";
+  const installationReady = installationReport?.status === "READY";
+  const hasCurrentScript =
+    launchScript !== null &&
+    config !== null &&
+    launchScript.install_dir === config.game.install_dir &&
+    launchScript.max_heap_mb === config.memory.max_heap_mb;
+  const canLaunch =
+    configStatus === "ready" &&
+    installationReady &&
+    hasCurrentScript &&
+    !processBusy &&
+    !isSaving &&
+    !isGeneratingLaunchScript;
+  const launchHint = processBusy
+    ? processStatus.status === "STARTING"
+      ? "Starting Project Zomboid through the generated Java launch script…"
+      : "Project Zomboid is running through the generated Java launch script."
+    : !installationReady
+      ? "Select a valid Project Zomboid installation in Settings to enable launching."
+      : !hasCurrentScript
+        ? "A current launch script is required before the game can be launched."
+        : "Launches Project Zomboid using the generated Java launch script.";
 
   return (
     <AppLayout page={page} onNavigate={setPage}>
@@ -338,7 +476,14 @@ function App() {
       {configStatus === "ready" && config !== null && (
         <>
           {page === "home" ? (
-            <Home />
+            <Home
+              entries={logEntries}
+              processStatus={processStatus}
+              canLaunch={canLaunch}
+              launchHint={launchHint}
+              launchError={launchError}
+              onLaunch={() => void handleLaunchGame()}
+            />
           ) : (
             <Settings
               config={config}
@@ -360,6 +505,7 @@ function App() {
               launchScript={launchScript}
               launchScriptError={launchScriptError}
               isGeneratingLaunchScript={isGeneratingLaunchScript}
+              currentLogPath={currentLogPath}
             />
           )}
         </>

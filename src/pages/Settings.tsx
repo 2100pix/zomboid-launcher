@@ -1,4 +1,5 @@
-import type { FormEvent } from "react";
+import { useState, type FormEvent } from "react";
+import { openPath } from "@tauri-apps/plugin-opener";
 import Button from "../components/ui/Button";
 import Card from "../components/ui/Card";
 import StatusBadge from "../components/ui/StatusBadge";
@@ -41,6 +42,7 @@ interface SettingsProps {
   launchScript: LaunchScriptInfo | null;
   launchScriptError: string | null;
   isGeneratingLaunchScript: boolean;
+  currentLogPath: string | null;
 }
 
 const INSTALLATION_STATUS_LABELS: Record<InstallationDisplayStatus, string> = {
@@ -110,7 +112,21 @@ export default function Settings({
   launchScript,
   launchScriptError,
   isGeneratingLaunchScript,
+  currentLogPath,
 }: SettingsProps) {
+  const [logsError, setLogsError] = useState<string | null>(null);
+
+  const handleOpenLogs = async () => {
+    if (!currentLogPath) {
+      return;
+    }
+    setLogsError(null);
+    try {
+      await openPath(currentLogPath);
+    } catch (error) {
+      setLogsError(error instanceof Error ? error.message : String(error));
+    }
+  };
   const persistedMemoryMb = config.memory.max_heap_mb;
   const installDir = config.game.install_dir;
   const parsedCustomMb = parseCustomMemory(customDraft);
@@ -357,7 +373,7 @@ export default function Settings({
         />
         <SettingRow
           label="Hide console window"
-          description="Hide the game console window while playing."
+          description="Hide the game console window while playing. When off, the game runs in a visible console window (debug mode) and its output appears only in that window, not in the launcher log."
         >
           <Toggle
             checked={config.launch.hide_console}
@@ -420,15 +436,24 @@ export default function Settings({
       <Card>
         <SectionHeader
           title="Diagnostics"
-          description="Launcher logs and error information. Diagnostics are not connected yet."
+          description="Game session logs and error information."
         />
         <SettingRow
-          label="Launcher log location"
-          description="Where launcher log files are stored."
+          label="Game log location"
+          description="Output captured from the most recent game session."
         >
-          <span className="settings-page__path">Not available yet</span>
-          <Button disabled>Open Logs</Button>
+          <span className="settings-page__path settings-page__script-path">
+            {currentLogPath ?? "No game log yet"}
+          </span>
+          <Button disabled={!currentLogPath} onClick={() => void handleOpenLogs()}>
+            Open Logs
+          </Button>
         </SettingRow>
+        {logsError !== null && (
+          <p className="settings-page__error-banner" role="alert">
+            Failed to open the game log: {logsError}
+          </p>
+        )}
         <SettingRow
           label="Error information"
           description="No launcher errors to display. Error reporting is not connected yet."

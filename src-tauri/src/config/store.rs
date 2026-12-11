@@ -73,6 +73,12 @@ impl ConfigStore {
         }
     }
 
+    pub fn config_dir(&self) -> Option<PathBuf> {
+        self.path
+            .as_ref()
+            .and_then(|path| path.parent().map(Path::to_path_buf))
+    }
+
     pub fn get_config(&self) -> Result<AppConfig, ConfigError> {
         let state = self.lock_state()?;
         match &state.config {
