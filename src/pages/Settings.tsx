@@ -1,0 +1,244 @@
+import Button from "../components/ui/Button";
+import Card from "../components/ui/Card";
+import StatusBadge from "../components/ui/StatusBadge";
+import Toggle from "../components/ui/Toggle";
+import SectionHeader from "../components/common/SectionHeader";
+import SettingRow from "../components/common/SettingRow";
+import "./Settings.css";
+
+export const DEFAULT_MEMORY_MB = 5072;
+
+export const MEMORY_PRESETS: readonly number[] = [3072, 4096, 5072, 6144, 8192];
+
+export type MemorySelection = number | "custom";
+
+export interface LauncherSettingsState {
+  memory: MemorySelection;
+  customMemory: string;
+  hideConsole: boolean;
+  minimizeOnLaunch: boolean;
+}
+
+export const DEFAULT_SETTINGS: LauncherSettingsState = {
+  memory: DEFAULT_MEMORY_MB,
+  customMemory: "",
+  hideConsole: false,
+  minimizeOnLaunch: false,
+};
+
+interface SettingsProps {
+  settings: LauncherSettingsState;
+  onChange: (patch: Partial<LauncherSettingsState>) => void;
+}
+
+function getCustomMemoryError(value: string): string | null {
+  const trimmed = value.trim();
+  if (trimmed.length === 0) {
+    return "Enter a memory value in MB.";
+  }
+  if (!/^\d+$/.test(trimmed)) {
+    return "Enter a positive whole number (MB).";
+  }
+  const parsed = Number(trimmed);
+  if (parsed === 0) {
+    return "Memory must be greater than 0 MB.";
+  }
+  if (!Number.isSafeInteger(parsed)) {
+    return "Enter a smaller memory value.";
+  }
+  return null;
+}
+
+export default function Settings({ settings, onChange }: SettingsProps) {
+  const isCustom = settings.memory === "custom";
+  const customError = isCustom ? getCustomMemoryError(settings.customMemory) : null;
+
+  const restoreDefaults = () => {
+    onChange({ ...DEFAULT_SETTINGS });
+  };
+
+  return (
+    <div className="settings-page">
+      <header className="settings-page__header">
+        <h1 className="settings-page__title">Settings</h1>
+        <p className="settings-page__subtitle">
+          Launcher configuration. Changes apply locally for this session only and are not saved
+          yet.
+        </p>
+      </header>
+
+      <Card>
+        <SectionHeader
+          title="Game Installation"
+          description="Where Project Zomboid is installed on this computer. Detection is not implemented yet."
+        />
+        <SettingRow
+          label="Installation directory"
+          description="Current installation directory."
+        >
+          <span className="settings-page__path">Not configured</span>
+          <Button disabled>Browse Folder</Button>
+        </SettingRow>
+        <SettingRow
+          label="Validation status"
+          description="Whether the installation has been checked by the launcher."
+        >
+          <StatusBadge tone="warning">Not validated</StatusBadge>
+          <Button disabled>Re-scan</Button>
+        </SettingRow>
+      </Card>
+
+      <Card>
+        <SectionHeader
+          title="Memory Configuration"
+          description="Maximum Java heap size (-Xmx) allocated to the game. This is not total game RAM usage."
+        />
+        <div className="settings-page__presets" role="group" aria-label="Memory presets">
+          {MEMORY_PRESETS.map((preset) => {
+            const isActive = settings.memory === preset;
+            return (
+              <button
+                key={preset}
+                type="button"
+                className={`settings-page__preset${isActive ? " settings-page__preset--active" : ""}`}
+                aria-pressed={isActive}
+                onClick={() => onChange({ memory: preset })}
+              >
+                {preset} MB
+              </button>
+            );
+          })}
+          <button
+            type="button"
+            className={`settings-page__preset${isCustom ? " settings-page__preset--active" : ""}`}
+            aria-pressed={isCustom}
+            onClick={() => onChange({ memory: "custom" })}
+          >
+            Custom
+          </button>
+        </div>
+
+        <div className="settings-page__custom">
+          <label className="settings-page__custom-label" htmlFor="custom-memory-input">
+            Custom memory (MB)
+          </label>
+          <input
+            id="custom-memory-input"
+            className="settings-page__custom-input"
+            type="text"
+            inputMode="numeric"
+            autoComplete="off"
+            placeholder="e.g. 5072"
+            value={settings.customMemory}
+            disabled={!isCustom}
+            aria-invalid={customError !== null}
+            aria-describedby={customError ? "custom-memory-error" : "custom-memory-hint"}
+            onChange={(event) => onChange({ customMemory: event.currentTarget.value })}
+          />
+        </div>
+        {customError ? (
+          <p className="settings-page__field-error" id="custom-memory-error" role="alert">
+            {customError}
+          </p>
+        ) : (
+          <p className="settings-page__hint" id="custom-memory-hint">
+            Sets the maximum Java heap allocation (-Xmx), not total game RAM usage.
+          </p>
+        )}
+      </Card>
+
+      <Card>
+        <SectionHeader
+          title="Launch Settings"
+          description="Behavior around launching the game. These options have no effect yet."
+        />
+        <SettingRow
+          label="Hide console window"
+          description="Hide the game console window while playing."
+        >
+          <Toggle
+            checked={settings.hideConsole}
+            ariaLabel="Hide console window"
+            onChange={(checked) => onChange({ hideConsole: checked })}
+          />
+        </SettingRow>
+        <SettingRow
+          label="Minimize launcher when game starts"
+          description="Minimize this launcher window when the game starts."
+        >
+          <Toggle
+            checked={settings.minimizeOnLaunch}
+            ariaLabel="Minimize launcher when game starts"
+            onChange={(checked) => onChange({ minimizeOnLaunch: checked })}
+          />
+        </SettingRow>
+      </Card>
+
+      <Card>
+        <SectionHeader
+          title="Basic Optimization"
+          description="JVM configuration and optimization presets. Not available yet — no custom JVM options are applied."
+        />
+        <SettingRow
+          label="JVM configuration"
+          description="Additional Java virtual machine options passed to the game."
+        >
+          <input
+            className="settings-page__text-input"
+            type="text"
+            value="Default — no custom JVM options"
+            readOnly
+            disabled
+            aria-label="JVM configuration (not available yet)"
+          />
+        </SettingRow>
+        <SettingRow
+          label="Optimization presets"
+          description="Preset JVM option sets. Presets are not available yet."
+        >
+          <StatusBadge>Not available</StatusBadge>
+        </SettingRow>
+        <SettingRow
+          label="Restore default settings"
+          description="Reset memory and launch settings to their defaults for this session."
+        >
+          <Button onClick={restoreDefaults}>Restore Default Settings</Button>
+        </SettingRow>
+      </Card>
+
+      <Card>
+        <SectionHeader
+          title="Diagnostics"
+          description="Launcher logs and error information. Diagnostics are not connected yet."
+        />
+        <SettingRow
+          label="Launcher log location"
+          description="Where launcher log files are stored."
+        >
+          <span className="settings-page__path">Not available yet</span>
+          <Button disabled>Open Logs</Button>
+        </SettingRow>
+        <SettingRow
+          label="Error information"
+          description="No launcher errors to display. Error reporting is not connected yet."
+        >
+          <StatusBadge>Not connected</StatusBadge>
+        </SettingRow>
+      </Card>
+
+      <Card>
+        <SectionHeader title="About" />
+        <SettingRow label="Application">
+          <span className="settings-page__value">Zomboid Launcher</span>
+        </SettingRow>
+        <SettingRow label="Version">
+          <span className="settings-page__value">0.1.0</span>
+        </SettingRow>
+        <p className="settings-page__about-text">
+          A desktop launcher for Project Zomboid. This is a UI foundation only — game launching
+          is not implemented yet.
+        </p>
+      </Card>
+    </div>
+  );
+}

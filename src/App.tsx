@@ -1,50 +1,29 @@
 import { useState } from "react";
-import reactLogo from "./assets/react.svg";
-import { invoke } from "@tauri-apps/api/core";
-import "./App.css";
+import AppLayout from "./components/layout/AppLayout";
+import type { Page } from "./components/layout/Sidebar";
+import Home from "./pages/Home";
+import Settings, {
+  DEFAULT_SETTINGS,
+  type LauncherSettingsState,
+} from "./pages/Settings";
 
 function App() {
-  const [greetMsg, setGreetMsg] = useState("");
-  const [name, setName] = useState("");
+  const [page, setPage] = useState<Page>("home");
+  // Local session state only — settings are not persisted yet.
+  const [settings, setSettings] = useState<LauncherSettingsState>(DEFAULT_SETTINGS);
 
-  async function greet() {
-    // Learn more about Tauri commands at https://tauri.app/develop/calling-rust/
-    setGreetMsg(await invoke("greet", { name }));
-  }
+  const updateSettings = (patch: Partial<LauncherSettingsState>) => {
+    setSettings((previous) => ({ ...previous, ...patch }));
+  };
 
   return (
-    <main className="container">
-      <h1>Welcome to Tauri + React</h1>
-
-      <div className="row">
-        <a href="https://vite.dev" target="_blank">
-          <img src="/vite.svg" className="logo vite" alt="Vite logo" />
-        </a>
-        <a href="https://tauri.app" target="_blank">
-          <img src="/tauri.svg" className="logo tauri" alt="Tauri logo" />
-        </a>
-        <a href="https://react.dev" target="_blank">
-          <img src={reactLogo} className="logo react" alt="React logo" />
-        </a>
-      </div>
-      <p>Click on the Tauri, Vite, and React logos to learn more.</p>
-
-      <form
-        className="row"
-        onSubmit={(e) => {
-          e.preventDefault();
-          greet();
-        }}
-      >
-        <input
-          id="greet-input"
-          onChange={(e) => setName(e.currentTarget.value)}
-          placeholder="Enter a name..."
-        />
-        <button type="submit">Greet</button>
-      </form>
-      <p>{greetMsg}</p>
-    </main>
+    <AppLayout page={page} onNavigate={setPage}>
+      {page === "home" ? (
+        <Home />
+      ) : (
+        <Settings settings={settings} onChange={updateSettings} />
+      )}
+    </AppLayout>
   );
 }
 

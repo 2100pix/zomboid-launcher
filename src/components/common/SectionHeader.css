@@ -1,0 +1,17 @@
+.section-header {
+  margin-bottom: var(--space-lg);
+}
+
+.section-header__title {
+  margin: 0;
+  font-size: 15px;
+  font-weight: 600;
+  color: var(--text-primary);
+}
+
+.section-header__description {
+  margin: var(--space-xs) 0 0;
+  font-size: 13px;
+  line-height: 1.45;
+  color: var(--text-muted);
+}

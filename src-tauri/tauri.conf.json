@@ -12,9 +12,12 @@
   "app": {
     "windows": [
       {
-        "title": "zomboid-launcher",
-        "width": 800,
-        "height": 600
+        "title": "Zomboid Launcher",
+        "width": 1100,
+        "height": 720,
+        "minWidth": 900,
+        "minHeight": 600,
+        "resizable": true
       }
     ],
     "security": {

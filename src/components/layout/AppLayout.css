@@ -1,0 +1,28 @@
+.app-layout {
+  display: flex;
+  height: 100vh;
+  min-height: 0;
+  background-color: var(--bg-app);
+}
+
+.app-layout__main {
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  overflow-y: auto;
+  padding: var(--space-2xl);
+}
+
+.app-layout__main::-webkit-scrollbar {
+  width: 10px;
+}
+
+.app-layout__main::-webkit-scrollbar-thumb {
+  background-color: #2c2f36;
+  border-radius: 5px;
+  border: 2px solid var(--bg-app);
+}
+
+.app-layout__main::-webkit-scrollbar-track {
+  background-color: transparent;
+}

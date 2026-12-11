@@ -1,0 +1,58 @@
+:root {
+  /* Surfaces */
+  --bg-app: #16171b;
+  --bg-sidebar: #101114;
+  --bg-panel: #1d1f24;
+  --bg-panel-raised: #23252c;
+  --bg-terminal: #0a0c0a;
+  --bg-input: #131418;
+
+  /* Borders */
+  --border: #2b2d34;
+  --border-strong: #3a3d47;
+
+  /* Text */
+  --text-primary: #e8e9ec;
+  --text-secondary: #a7adb8;
+  --text-muted: #767d8a;
+
+  /* Accent (muted gaming green, used sparingly) */
+  --accent: #7fae4c;
+  --accent-text: #a5cc7d;
+
+  /* Disabled state — visibly greyed out */
+  --disabled-bg: #232429;
+  --disabled-text: #62666f;
+  --disabled-border: #2e2f36;
+
+  /* Log level colors */
+  --log-system: #9db8d9;
+  --log-info: #9ed18a;
+  --log-warn: #e3ba63;
+  --log-error: #e08a79;
+  --log-text: #c6cad2;
+
+  /* Status */
+  --status-warn-bg: #2b2517;
+  --status-warn-text: #dfba6a;
+  --status-warn-border: #4d4225;
+  --status-neutral-bg: #23252c;
+  --status-neutral-text: #a7adb8;
+  --status-neutral-border: #34363f;
+
+  --error-text: #e08a79;
+
+  /* Shape & spacing */
+  --radius-sm: 6px;
+  --radius-md: 8px;
+  --radius-lg: 10px;
+  --space-xs: 4px;
+  --space-sm: 8px;
+  --space-md: 12px;
+  --space-lg: 16px;
+  --space-xl: 24px;
+  --space-2xl: 32px;
+
+  --font-sans: "Segoe UI", system-ui, -apple-system, Arial, sans-serif;
+  --font-mono: "Cascadia Mono", "Cascadia Code", Consolas, "Courier New", monospace;
+}
