@@ -38,6 +38,12 @@
   color: var(--text-primary);
 }
 
+.settings-page__script-path {
+  max-width: 380px;
+  white-space: normal;
+  word-break: break-all;
+}
+
 .settings-page__presets {
   display: flex;
   flex-wrap: wrap;

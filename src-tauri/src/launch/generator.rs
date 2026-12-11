@@ -1,0 +1,403 @@
+use std::fs::{self, File};
+use std::io::Write;
+use std::path::Path;
+use std::sync::Mutex;
+
+use crate::config::AppConfig;
+use crate::installation::models::InstallationStatus;
+use crate::installation::validator;
+
+use super::models::{LaunchScriptError, LaunchScriptInfo};
+
+pub const LAUNCH_DIR_NAME: &str = "launch";
+pub const SCRIPT_FILE_NAME: &str = "ProjectZomboid64.bat";
+const TEMP_FILE_NAME: &str = "ProjectZomboid64.bat.tmp";
+
+/// Generates the launcher-managed Java BAT file.
+///
+/// Generation requests are serialized behind a mutex so an older request can
+/// never replace a newer script, and every run reads the Rust configuration
+/// supplied by the command layer (never frontend-cached values). The script
+/// is only replaced after the new content has been fully written to a
+/// temporary file, so a failed generation preserves the last good script.
+#[derive(Default)]
+pub struct LaunchScriptGenerator {
+    lock: Mutex<()>,
+}
+
+impl LaunchScriptGenerator {
+    /// Generate into `%LOCALAPPDATA%\ZomboidLauncher\launch\`.
+    pub fn generate(&self, config: &AppConfig) -> Result<LaunchScriptInfo, LaunchScriptError> {
+        let app_dir = crate::config::store::resolve_config_dir()
+            .map_err(|error| LaunchScriptError::io(error.to_string()))?;
+        self.generate_at(config, &app_dir)
+    }
+
+    /// Generate into `<app_dir>\launch\ProjectZomboid64.bat`.
+    pub fn generate_at(
+        &self,
+        config: &AppConfig,
+        app_dir: &Path,
+    ) -> Result<LaunchScriptInfo, LaunchScriptError> {
+        let _guard = self.lock.lock().map_err(|_| LaunchScriptError::LockPoisoned)?;
+
+        let install_dir = config.game.install_dir.clone().unwrap_or_default();
+        let report = validator::validate_installation(Some(&install_dir));
+        if report.status != InstallationStatus::Ready {
+            return Err(LaunchScriptError::InstallationNotReady(report.message));
+        }
+
+        let content = build_bat_content(&install_dir, config.memory.max_heap_mb);
+        let launch_dir = app_dir.join(LAUNCH_DIR_NAME);
+        fs::create_dir_all(&launch_dir).map_err(|error| {
+            LaunchScriptError::io(format!(
+                "Failed to create launch directory {}: {error}",
+                launch_dir.display()
+            ))
+        })?;
+        let script_path = launch_dir.join(SCRIPT_FILE_NAME);
+        write_atomically(&script_path, &content)?;
+
+        Ok(LaunchScriptInfo {
+            generated: true,
+            script_path: script_path.to_string_lossy().into_owned(),
+            install_dir,
+            max_heap_mb: config.memory.max_heap_mb,
+        })
+    }
+}
+
+fn write_atomically(path: &Path, content: &str) -> Result<(), LaunchScriptError> {
+    let temp_path = path.with_file_name(TEMP_FILE_NAME);
+    {
+        let mut file = File::create(&temp_path).map_err(|error| {
+            LaunchScriptError::io(format!(
+                "Failed to write launch script {}: {error}",
+                temp_path.display()
+            ))
+        })?;
+        file.write_all(content.as_bytes()).map_err(|error| {
+            LaunchScriptError::io(format!(
+                "Failed to write launch script {}: {error}",
+                temp_path.display()
+            ))
+        })?;
+        file.sync_all().map_err(|error| {
+            LaunchScriptError::io(format!(
+                "Failed to write launch script {}: {error}",
+                temp_path.display()
+            ))
+        })?;
+    }
+    fs::rename(&temp_path, path).map_err(|error| {
+        let _ = fs::remove_file(&temp_path);
+        LaunchScriptError::io(format!(
+            "Failed to replace launch script {}: {error}",
+            path.display()
+        ))
+    })
+}
+
+/// Escape a path for use inside double quotes in a batch file. A literal `%`
+/// must be doubled (`%%`) in batch source or cmd.exe will try to expand it
+/// as a variable reference. (NTFS forbids `"` in path components.)
+fn escape_batch_quoted(value: &str) -> String {
+    value.replace('%', "%%")
+}
+
+/// Build the complete BAT contents: launcher-managed header, `cd /d` into the
+/// selected game directory, then a single Java launch command using the
+/// bundled JRE and the persisted memory allocation. Windows (CRLF) endings.
+pub fn build_bat_content(install_dir: &str, max_heap_mb: u32) -> String {
+    let escaped_install_dir = escape_batch_quoted(install_dir);
+    let launch_command = format!(
+        r#"".\jre64\bin\java.exe" -Djava.awt.headless=true --enable-native-access=ALL-UNNAMED --add-exports=java.base/jdk.internal.misc=ALL-UNNAMED -Dzomboid.steam=0 -Dzomboid.znetlog=1 -XX:-CreateCoredumpOnCrash -XX:-OmitStackTraceInFastThrow -XX:+UseZGC -Xmx{max_heap_mb}m -Djava.library.path=./win64/;./ -cp "%PZ_CLASSPATH%" zombie.gameStates.MainScreenState %1 %2"#
+    );
+
+    let lines: Vec<String> = vec![
+        "@echo off".to_string(),
+        "setlocal enableextensions".to_string(),
+        ":: Generated by Zomboid Launcher. This file is managed automatically"
+            .to_string(),
+        ":: and regenerated whenever your saved settings change. Do not edit".to_string(),
+        ":: it manually.".to_string(),
+        String::new(),
+        format!(r#"cd /d "{escaped_install_dir}" || exit /b 1"#),
+        String::new(),
+        r#"set "PZ_CLASSPATH=./;projectzomboid.jar""#.to_string(),
+        String::new(),
+        launch_command,
+        String::new(),
+        "exit /b %ERRORLEVEL%".to_string(),
+    ];
+    let mut content = lines.join("\r\n");
+    content.push_str("\r\n");
+    content
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::PathBuf;
+
+    use super::*;
+    use crate::config::models::{GameConfig, LaunchConfig, MemoryConfig};
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    static COUNTER: AtomicU64 = AtomicU64::new(0);
+
+    fn test_dir(name: &str) -> PathBuf {
+        let unique = COUNTER.fetch_add(1, Ordering::SeqCst);
+        std::env::temp_dir().join(format!(
+            "zomboid-launcher-launch-test-{}-{unique}-{name}",
+            std::process::id()
+        ))
+    }
+
+    fn config_for(install_dir: Option<String>, max_heap_mb: u32) -> AppConfig {
+        AppConfig {
+            game: GameConfig { install_dir },
+            memory: MemoryConfig { max_heap_mb },
+            launch: LaunchConfig {
+                hide_console: true,
+                minimize_on_launch: true,
+            },
+            ..AppConfig::default()
+        }
+    }
+
+    fn make_complete_install(root: &Path) {
+        let java = root.join("jre64/bin/java.exe");
+        fs::create_dir_all(java.parent().expect("java parent")).expect("jre dirs");
+        fs::write(&java, b"").expect("java.exe");
+        fs::write(root.join("projectzomboid.jar"), b"").expect("jar");
+        fs::create_dir_all(root.join("win64")).expect("win64");
+    }
+
+    fn expected_bat(install_dir: &str, max_heap_mb: u32) -> String {
+        let lines = [
+            "@echo off",
+            "setlocal enableextensions",
+            ":: Generated by Zomboid Launcher. This file is managed automatically",
+            ":: and regenerated whenever your saved settings change. Do not edit",
+            ":: it manually.",
+            "",
+            &format!(r#"cd /d "{install_dir}" || exit /b 1"#),
+            "",
+            r#"set "PZ_CLASSPATH=./;projectzomboid.jar""#,
+            "",
+            &format!(
+                r#"".\jre64\bin\java.exe" -Djava.awt.headless=true --enable-native-access=ALL-UNNAMED --add-exports=java.base/jdk.internal.misc=ALL-UNNAMED -Dzomboid.steam=0 -Dzomboid.znetlog=1 -XX:-CreateCoredumpOnCrash -XX:-OmitStackTraceInFastThrow -XX:+UseZGC -Xmx{max_heap_mb}m -Djava.library.path=./win64/;./ -cp "%PZ_CLASSPATH%" zombie.gameStates.MainScreenState %1 %2"#
+            ),
+            "",
+            "exit /b %ERRORLEVEL%",
+        ];
+        let mut content = lines.join("\r\n");
+        content.push_str("\r\n");
+        content
+    }
+
+    #[test]
+    fn exact_output_for_5072_mb() {
+        let content = build_bat_content(r"D:\Games\Project Zomboid", 5072);
+        assert_eq!(content, expected_bat(r"D:\Games\Project Zomboid", 5072));
+    }
+
+    #[test]
+    fn dynamic_memory_4096() {
+        let content = build_bat_content(r"D:\Games\Project Zomboid", 4096);
+        assert!(content.contains("-Xmx4096m"));
+        assert!(!content.contains("-Xmx5072m"));
+    }
+
+    #[test]
+    fn dynamic_memory_custom_value() {
+        let content = build_bat_content(r"D:\Games\Project Zomboid", 6144);
+        assert!(content.contains("-Xmx6144m"));
+        assert!(!content.contains("-Xmx5072m"));
+    }
+
+    #[test]
+    fn path_with_spaces_is_quoted() {
+        let path = r"C:\Program Files (x86)\My Games\Project Zomboid";
+        let content = build_bat_content(path, 5072);
+        assert!(content.contains(&format!(r#"cd /d "{path}" || exit /b 1"#)));
+    }
+
+    #[test]
+    fn percent_signs_in_path_are_doubled_for_batch() {
+        let content = build_bat_content(r"C:\Games\100% Zomboid", 5072);
+        assert!(content.contains(r#"cd /d "C:\Games\100%% Zomboid" || exit /b 1"#));
+    }
+
+    #[test]
+    fn working_directory_command_uses_cd_d() {
+        let content = build_bat_content(r"E:\PZ", 5072);
+        assert!(content.contains(r#"cd /d "E:\PZ" || exit /b 1"#));
+        assert!(!content.contains("%~dp0"));
+    }
+
+    #[test]
+    fn java_uses_relative_bundled_jre_path() {
+        let content = build_bat_content(r"E:\PZ", 5072);
+        assert!(content.contains(r#"".\jre64\bin\java.exe""#));
+    }
+
+    #[test]
+    fn classpath_is_preserved() {
+        let content = build_bat_content(r"E:\PZ", 5072);
+        assert!(content.contains(r#"set "PZ_CLASSPATH=./;projectzomboid.jar""#));
+        assert!(content.contains(r#"-cp "%PZ_CLASSPATH%""#));
+    }
+
+    #[test]
+    fn all_preserved_jvm_flags_present() {
+        let content = build_bat_content(r"E:\PZ", 5072);
+        for flag in [
+            "-Djava.awt.headless=true",
+            "--enable-native-access=ALL-UNNAMED",
+            "--add-exports=java.base/jdk.internal.misc=ALL-UNNAMED",
+            "-Dzomboid.steam=0",
+            "-Dzomboid.znetlog=1",
+            "-XX:-CreateCoredumpOnCrash",
+            "-XX:-OmitStackTraceInFastThrow",
+            "-XX:+UseZGC",
+            "-Djava.library.path=./win64/;./",
+            "zombie.gameStates.MainScreenState",
+            "%1 %2",
+        ] {
+            assert!(content.contains(flag), "missing preserved flag: {flag}");
+        }
+    }
+
+    #[test]
+    fn no_zombiebuddy_references() {
+        let lower = build_bat_content(r"E:\PZ", 5072).to_lowercase();
+        assert!(!lower.contains("zbNative".to_lowercase().as_str()));
+        assert!(!lower.contains("zombiebuddy"));
+        assert!(!lower.contains("_java_options"));
+    }
+
+    #[test]
+    fn no_fallback_launch_attempt_single_java_invocation() {
+        let content = build_bat_content(r"E:\PZ", 5072);
+        assert_eq!(content.matches("java.exe").count(), 1);
+        let lower = content.to_lowercase();
+        assert!(!lower.contains("if %errorlevel%"));
+    }
+
+    #[test]
+    fn no_pause() {
+        let lower = build_bat_content(r"E:\PZ", 5072).to_lowercase();
+        assert!(!lower.contains("pause"));
+    }
+
+    #[test]
+    fn no_start_command() {
+        let content = build_bat_content(r"E:\PZ", 5072);
+        for line in content.lines() {
+            let trimmed = line.trim().to_lowercase();
+            assert!(!trimmed.starts_with("start "), "unexpected START command: {line}");
+        }
+    }
+
+    #[test]
+    fn line_endings_are_crlf() {
+        let content = build_bat_content(r"E:\PZ", 5072);
+        assert!(content.ends_with("\r\n"));
+        assert!(!content.replace("\r\n", "").contains('\n'));
+    }
+
+    #[test]
+    fn not_configured_installation_rejects_generation() {
+        let generator = LaunchScriptGenerator::default();
+        let app_dir = test_dir("not-configured");
+        let config = config_for(None, 5072);
+        let result = generator.generate_at(&config, &app_dir);
+        assert!(matches!(result, Err(LaunchScriptError::InstallationNotReady(_))));
+        assert!(!app_dir.join(LAUNCH_DIR_NAME).join(SCRIPT_FILE_NAME).exists());
+        let _ = fs::remove_dir_all(&app_dir);
+    }
+
+    #[test]
+    fn missing_components_reject_generation_without_file() {
+        let generator = LaunchScriptGenerator::default();
+        let install = test_dir("incomplete-install");
+        fs::create_dir_all(&install).expect("install dir");
+        let app_dir = test_dir("missing-app");
+        let config = config_for(Some(install.to_string_lossy().into_owned()), 5072);
+        let result = generator.generate_at(&config, &app_dir);
+        assert!(matches!(result, Err(LaunchScriptError::InstallationNotReady(_))));
+        assert!(!app_dir.join(LAUNCH_DIR_NAME).join(SCRIPT_FILE_NAME).exists());
+        let _ = fs::remove_dir_all(&install);
+        let _ = fs::remove_dir_all(&app_dir);
+    }
+
+    #[test]
+    fn generated_file_is_stored_under_launch_directory() {
+        let generator = LaunchScriptGenerator::default();
+        let install = test_dir("valid-install");
+        fs::create_dir_all(&install).expect("install dir");
+        make_complete_install(&install);
+        let app_dir = test_dir("valid-app");
+        let config = config_for(Some(install.to_string_lossy().into_owned()), 5072);
+        let info = generator.generate_at(&config, &app_dir).expect("generate");
+        assert!(info.generated);
+        assert_eq!(info.max_heap_mb, 5072);
+        assert_eq!(info.install_dir, install.to_string_lossy());
+        let expected_path = app_dir.join(LAUNCH_DIR_NAME).join(SCRIPT_FILE_NAME);
+        assert_eq!(info.script_path, expected_path.to_string_lossy());
+        let content = fs::read_to_string(&expected_path).expect("read script");
+        assert_eq!(
+            content,
+            build_bat_content(&install.to_string_lossy(), 5072)
+        );
+        let _ = fs::remove_dir_all(&install);
+        let _ = fs::remove_dir_all(&app_dir);
+    }
+
+    #[test]
+    fn memory_changes_regenerate_script() {
+        let generator = LaunchScriptGenerator::default();
+        let install = test_dir("regen-install");
+        fs::create_dir_all(&install).expect("install dir");
+        make_complete_install(&install);
+        let app_dir = test_dir("regen-app");
+        let install_str = install.to_string_lossy().into_owned();
+
+        let first = config_for(Some(install_str.clone()), 4096);
+        generator.generate_at(&first, &app_dir).expect("first generate");
+        let script = app_dir.join(LAUNCH_DIR_NAME).join(SCRIPT_FILE_NAME);
+        assert!(fs::read_to_string(&script).expect("read").contains("-Xmx4096m"));
+
+        let second = config_for(Some(install_str), 8192);
+        let info = generator.generate_at(&second, &app_dir).expect("second generate");
+        assert_eq!(info.max_heap_mb, 8192);
+        assert!(fs::read_to_string(&script).expect("read").contains("-Xmx8192m"));
+        let _ = fs::remove_dir_all(&install);
+        let _ = fs::remove_dir_all(&app_dir);
+    }
+
+    #[test]
+    fn invalid_generation_does_not_overwrite_last_good_script() {
+        let generator = LaunchScriptGenerator::default();
+        let install = test_dir("keep-good-install");
+        fs::create_dir_all(&install).expect("install dir");
+        make_complete_install(&install);
+        let app_dir = test_dir("keep-good-app");
+        let good = config_for(Some(install.to_string_lossy().into_owned()), 5072);
+        generator.generate_at(&good, &app_dir).expect("generate good");
+        let script = app_dir.join(LAUNCH_DIR_NAME).join(SCRIPT_FILE_NAME);
+        let good_content = fs::read_to_string(&script).expect("read good");
+
+        let empty_install = test_dir("keep-good-empty");
+        fs::create_dir_all(&empty_install).expect("empty install");
+        let bad = config_for(Some(empty_install.to_string_lossy().into_owned()), 1024);
+        assert!(generator.generate_at(&bad, &app_dir).is_err());
+        assert_eq!(fs::read_to_string(&script).expect("read after"), good_content);
+        // No temp residue either.
+        assert!(!app_dir.join(LAUNCH_DIR_NAME).join(TEMP_FILE_NAME).exists());
+        let _ = fs::remove_dir_all(&install);
+        let _ = fs::remove_dir_all(&empty_install);
+        let _ = fs::remove_dir_all(&app_dir);
+    }
+}

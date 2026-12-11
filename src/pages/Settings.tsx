@@ -10,6 +10,7 @@ import type {
   InstallationDisplayStatus,
   InstallationReport,
 } from "../types/installation";
+import type { LaunchScriptInfo } from "../types/launch";
 import "./Settings.css";
 
 export const MEMORY_PRESETS: readonly number[] = [3072, 4096, 5072, 6144, 8192];
@@ -37,6 +38,9 @@ interface SettingsProps {
   installationError: string | null;
   onBrowseInstallDir: () => void;
   onRescanInstallation: () => void;
+  launchScript: LaunchScriptInfo | null;
+  launchScriptError: string | null;
+  isGeneratingLaunchScript: boolean;
 }
 
 const INSTALLATION_STATUS_LABELS: Record<InstallationDisplayStatus, string> = {
@@ -103,6 +107,9 @@ export default function Settings({
   installationError,
   onBrowseInstallDir,
   onRescanInstallation,
+  launchScript,
+  launchScriptError,
+  isGeneratingLaunchScript,
 }: SettingsProps) {
   const persistedMemoryMb = config.memory.max_heap_mb;
   const installDir = config.game.install_dir;
@@ -209,6 +216,56 @@ export default function Settings({
               {installationReport.message}
             </p>
           </>
+        )}
+      </Card>
+
+      <Card>
+        <SectionHeader
+          title="Launch Script"
+          description="Generated automatically from your saved installation and memory settings. Generating the script does not launch the game."
+        />
+        <SettingRow
+          label="Status"
+          description="Whether a launch script has been generated from your saved settings."
+        >
+          <StatusBadge
+            tone={
+              isGeneratingLaunchScript
+                ? "neutral"
+                : launchScript
+                  ? "success"
+                  : "neutral"
+            }
+          >
+            {isGeneratingLaunchScript
+              ? "Generating"
+              : launchScript
+                ? "Generated"
+                : "Not Generated"}
+          </StatusBadge>
+        </SettingRow>
+        <SettingRow
+          label="Script path"
+          description="Location of the generated batch file."
+        >
+          <span className="settings-page__path settings-page__script-path">
+            {launchScript ? launchScript.script_path : "Not generated yet"}
+          </span>
+        </SettingRow>
+        <SettingRow
+          label="Script memory"
+          description="Memory value (-Xmx) represented by the generated script."
+        >
+          <span className="settings-page__value">
+            {launchScript ? `${launchScript.max_heap_mb} MB` : "—"}
+          </span>
+        </SettingRow>
+        {launchScriptError !== null && (
+          <p className="settings-page__error-banner" role="alert">
+            Launch script generation failed: {launchScriptError} The last
+            successfully generated script, if any, was preserved unchanged and
+            may not match your latest settings.
+          </p>
         )}
       </Card>
 

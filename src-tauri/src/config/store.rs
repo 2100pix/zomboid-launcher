@@ -152,7 +152,7 @@ impl ConfigStore {
     }
 }
 
-fn resolve_config_dir() -> Result<PathBuf, ConfigError> {
+pub(crate) fn resolve_config_dir() -> Result<PathBuf, ConfigError> {
     resolve_config_dir_from(std::env::var_os("LOCALAPPDATA").as_deref())
 }
 
@@ -455,6 +455,32 @@ mod tests {
         assert_eq!(report.install_dir, seeded.game.install_dir);
         assert_eq!(fs::read_to_string(&path).expect("read after"), before);
         assert_eq!(store.get_config().expect("get after"), seeded);
+        cleanup(&dir);
+    }
+
+    #[test]
+    fn generation_does_not_modify_configuration_file() {
+        let dir = test_dir("generation-no-modify");
+        let path = dir.join(CONFIG_FILE_NAME);
+        let seeded = AppConfig {
+            game: super::super::models::GameConfig {
+                // `dir` doubles as a complete-enough fixture root below.
+                install_dir: Some(dir.to_string_lossy().into_owned()),
+            },
+            ..AppConfig::default()
+        };
+        persist_to(&path, &seeded).expect("seed store");
+        let before = fs::read_to_string(&path).expect("read before");
+        // Make the seeded install dir a complete valid installation.
+        let java = dir.join("jre64/bin/java.exe");
+        fs::create_dir_all(java.parent().expect("java parent")).expect("jre dirs");
+        fs::write(&java, b"").expect("java.exe");
+        fs::write(dir.join("projectzomboid.jar"), b"").expect("jar");
+        fs::create_dir_all(dir.join("win64")).expect("win64");
+        let generator = crate::launch::LaunchScriptGenerator::default();
+        let info = generator.generate_at(&seeded, &dir).expect("generate");
+        assert!(info.generated);
+        assert_eq!(fs::read_to_string(&path).expect("read after"), before);
         cleanup(&dir);
     }
 }

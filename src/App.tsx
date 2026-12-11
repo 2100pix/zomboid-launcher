@@ -8,6 +8,7 @@ import Home from "./pages/Home";
 import Settings, { MEMORY_PRESETS } from "./pages/Settings";
 import type { AppConfig } from "./types/config";
 import type { InstallationReport } from "./types/installation";
+import type { LaunchScriptInfo } from "./types/launch";
 
 type ConfigStatus = "loading" | "ready" | "error";
 
@@ -41,6 +42,11 @@ function App() {
   const [isValidatingInstallation, setIsValidatingInstallation] = useState(true);
   const [hasValidatedInstallation, setHasValidatedInstallation] = useState(false);
   const [installationError, setInstallationError] = useState<string | null>(null);
+  // Launch script generation state — always the last result reported by the
+  // Rust generator, never inferred on the frontend.
+  const [launchScript, setLaunchScript] = useState<LaunchScriptInfo | null>(null);
+  const [launchScriptError, setLaunchScriptError] = useState<string | null>(null);
+  const [isGeneratingLaunchScript, setIsGeneratingLaunchScript] = useState(false);
 
   const configRef = useRef<AppConfig | null>(null);
   const updateQueueRef = useRef<Promise<void>>(Promise.resolve());
@@ -48,10 +54,47 @@ function App() {
   // Monotonic sequence guarding installation operations: only the newest
   // browse/validate/rescan cycle may apply its result to React state.
   const installationSeqRef = useRef(0);
+  const installationReportRef = useRef<InstallationReport | null>(null);
+  // Monotonic sequence for generation attempts: only the newest attempt may
+  // replace the displayed launch-script state.
+  const launchSeqRef = useRef(0);
 
   const applyConfig = useCallback((next: AppConfig) => {
     configRef.current = next;
     setConfig(next);
+  }, []);
+
+  const applyInstallationReport = useCallback((report: InstallationReport) => {
+    installationReportRef.current = report;
+    setInstallationReport(report);
+  }, []);
+
+  /**
+   * Ask Rust to (re)generate the launch script from its current persisted
+   * configuration. Failures are recorded for display and never roll back the
+   * configuration change that triggered generation — the last good script
+   * stays in place on disk.
+   */
+  const attemptGenerateLaunchScript = useCallback(async () => {
+    const seq = ++launchSeqRef.current;
+    setIsGeneratingLaunchScript(true);
+    try {
+      const info = await invoke<LaunchScriptInfo>("generate_launch_script");
+      if (seq !== launchSeqRef.current) {
+        return;
+      }
+      setLaunchScript(info);
+      setLaunchScriptError(null);
+    } catch (error) {
+      if (seq !== launchSeqRef.current) {
+        return;
+      }
+      setLaunchScriptError(formatError(error));
+    } finally {
+      if (seq === launchSeqRef.current) {
+        setIsGeneratingLaunchScript(false);
+      }
+    }
   }, []);
 
   const runInstallationValidation = useCallback(
@@ -67,9 +110,12 @@ function App() {
         if (seq !== installationSeqRef.current) {
           return;
         }
-        setInstallationReport(report);
+        applyInstallationReport(report);
         setHasValidatedInstallation(true);
         setInstallationError(null);
+        if (report.status === "READY") {
+          await attemptGenerateLaunchScript();
+        }
       } catch (error) {
         if (seq !== installationSeqRef.current) {
           return;
@@ -82,7 +128,7 @@ function App() {
         }
       }
     },
-    [],
+    [attemptGenerateLaunchScript],
   );
 
   const loadConfig = useCallback(async () => {
@@ -156,11 +202,17 @@ function App() {
 
   const handleSetMemory = useCallback(
     (memoryMb: number) => {
-      void runConfigUpdate(() =>
-        invoke<AppConfig>("set_memory_allocation", { memoryMb }),
-      );
+      void runConfigUpdate(async () => {
+        const updated = await invoke<AppConfig>("set_memory_allocation", {
+          memoryMb,
+        });
+        if (installationReportRef.current?.status === "READY") {
+          await attemptGenerateLaunchScript();
+        }
+        return updated;
+      });
     },
-    [runConfigUpdate],
+    [runConfigUpdate, attemptGenerateLaunchScript],
   );
 
   const handleSetLaunchSettings = useCallback(
@@ -181,8 +233,14 @@ function App() {
   );
 
   const handleResetSettings = useCallback(() => {
-    void runConfigUpdate(() => invoke<AppConfig>("reset_app_settings"));
-  }, [runConfigUpdate]);
+    void runConfigUpdate(async () => {
+      const updated = await invoke<AppConfig>("reset_app_settings");
+      if (installationReportRef.current?.status === "READY") {
+        await attemptGenerateLaunchScript();
+      }
+      return updated;
+    });
+  }, [runConfigUpdate, attemptGenerateLaunchScript]);
 
   const handleBrowseInstallDir = useCallback(async () => {
     let selected: string | string[] | null;
@@ -216,8 +274,11 @@ function App() {
       if (seq !== installationSeqRef.current) {
         return;
       }
-      setInstallationReport(report);
+      applyInstallationReport(report);
       setHasValidatedInstallation(true);
+      if (report.status === "READY") {
+        await attemptGenerateLaunchScript();
+      }
     } catch (error) {
       if (seq !== installationSeqRef.current) {
         return;
@@ -229,7 +290,7 @@ function App() {
         setIsValidatingInstallation(false);
       }
     }
-  }, [applyConfig]);
+  }, [applyConfig, attemptGenerateLaunchScript]);
 
   const handleRescanInstallation = useCallback(() => {
     void runInstallationValidation("rescan");
@@ -296,6 +357,9 @@ function App() {
               installationError={installationError}
               onBrowseInstallDir={handleBrowseInstallDir}
               onRescanInstallation={handleRescanInstallation}
+              launchScript={launchScript}
+              launchScriptError={launchScriptError}
+              isGeneratingLaunchScript={isGeneratingLaunchScript}
             />
           )}
         </>
